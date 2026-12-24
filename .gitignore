@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv*/
+.ks312/
+dist/
+build/
+*.spec
+browser-profile/
+kuaishou-downloads/
+kuaishou_assistant.json
+*.xls*
+*.csv
+*.zip
+*.log
+.env*
