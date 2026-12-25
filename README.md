@@ -18,6 +18,12 @@ py -3.12 -m venv .venv
 
 正式在线下载正确解密后，助手将在 `%LOCALAPPDATA%\KuaishouDataHandle\reports\明文报表` 永久保存完整副本，并用系统默认应用打开。请自行限制文件访问并定期管理。复制按钮只复制数量。本地手选文件和模拟订单不额外保存明文副本。
 
+## 标准安装、升级和卸载
+
+仓库中的 `installer/kuaishou-data-assistant.iss` 是 Inno Setup 6 安装脚本。安装前先生成 `dist/快手小店数据助手.exe`，再用 Inno Setup 的 `ISCC.exe installer\kuaishou-data-assistant.iss` 构建安装包。安装包默认安装到 `C:\Program Files\KuaishouDataHandle`，创建开始菜单快捷方式，可选桌面快捷方式；再次安装同一 AppId 和更高版本会覆盖升级。卸载只移除程序文件和快捷方式，刻意保留 `%LOCALAPPDATA%\KuaishouDataHandle` 下的登录状态、店铺配置和订单报表。
+
+当前开发机未检测到 Inno Setup，因此仓库暂提供已验证的 EXE 和安装脚本，尚未生成 Setup 安装包。安装脚本不包含自动更新、网络检查或 Edge 安装；电脑需要已有 Microsoft Edge。
+
 ## 双击体验（只需助手登录，无需快手登录）
 
 运行 `启动程序.bat`，默认选择离线模拟 100002。点「开始自动演示」，观察 Edge 查询 A、B 两家并下载加密样本。Edge 自动关闭后在桌面助手中输入 `demo-only`，应显示 B 店 56 件（3 行）。模拟报表用完自动清理，不读取真实订单，不保存模拟店铺。测试密码仅用于演示。
