@@ -5,7 +5,35 @@ import msoffcrypto
 import openpyxl
 
 
-def summarize(path, item, ask, check):
+from contextlib import suppress
+from pathlib import Path
+from shutil import copyfileobj
+from tempfile import NamedTemporaryFile
+
+
+def _save_clear(path, book):
+    directory = path.parent / '明文报表'
+    position = book.tell()
+    target = None
+    try:
+        directory.mkdir(exist_ok=True)
+        book.seek(0)
+        with NamedTemporaryFile(dir=directory, prefix=path.stem[:80] + '-',
+                                suffix='.xlsx', delete=False) as output:
+            target = Path(output.name)
+            copyfileobj(book, output)
+        return target
+    except OSError:
+        if target is not None:
+            with suppress(OSError):
+                target.unlink()
+        return None
+    finally:
+        book.seek(position)
+
+
+def summarize(path, item, ask, check, *, on_clear=None):
+    """Optionally notify on_clear(Path | None) once a readable XLSX is available."""
     with path.open('rb') as src, BytesIO() as clear:
         if zipfile.is_zipfile(src):
             book = src
@@ -29,13 +57,23 @@ def summarize(path, item, ask, check):
         book.seek(0)
         wb = openpyxl.load_workbook(book, read_only=True, data_only=True)
         try:
+            if on_clear is not None:
+                check()
+                on_clear(_save_clear(path, book))
             if len(wb.worksheets) != 1:
                 raise ValueError('报表有多个工作表，需核对后再统计。')
             rows = wb.worksheets[0].iter_rows(values_only=True)
+            names, best = [], 0
             for _ in range(10):
-                names = [re.sub(r'\s+', '', str(x)).lower() for x in next(rows, ())]
-                if '订单状态' in names and '成交数量' in names:
+                candidate = [re.sub(r'\s+', '', str(x)).lower() for x in next(rows, ())]
+                score = sum((bool({'商品id','商品编号'}.intersection(candidate)),
+                             '订单状态' in candidate, '成交数量' in candidate))
+                if score > best:
+                    names, best = candidate, score
+                if best == 3:
                     break
+            if not names:
+                raise ValueError('前 10 行未找到订单表头：商品ID、订单状态、成交数量。')
             def column(*keys):
                 found = [i for i,n in enumerate(names) if n in keys]
                 if len(found) != 1:

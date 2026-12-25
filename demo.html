@@ -1,0 +1,28 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>离线演示 · 订单工作台</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#1b3045;font:15px 'Microsoft YaHei UI',sans-serif}header{background:#142e42;color:white;padding:20px 5%;display:flex;gap:25px;align-items:center}header span{margin-left:auto}main{max-width:1120px;width:92%;margin:28px auto}section{background:white;border:1px solid #dae4e9;border-radius:14px;padding:22px;margin:16px 0}nav,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}h1{font-size:23px;margin:0 0 16px}button,select,input{font:inherit;border:1px solid #cedce4;background:white;color:#234257;border-radius:7px;padding:9px 14px}button{cursor:pointer}button:hover,button.active{color:#007868;background:#dcf5ef;border-color:#54c4ac}.go,.go:hover{background:#007868;color:white;border-color:#007868}button:disabled{opacity:.4;cursor:default}article{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:14px;margin:20px 0}label{color:#567182;font-size:14px}input,select{display:block;margin-top:8px;width:100%;color:#102d43}small{color:#9cead5;letter-spacing:1px}aside{padding:15px 18px;color:#145c55;background:#def5ed;border-radius:10px}aside.error{color:#983917;background:#ffe8d8}table{width:100%;border-collapse:collapse}td,th{padding:14px;text-align:left;border-bottom:1px solid #eef2f5}th{background:#f6f9fb;color:#637a8a;font-weight:normal}footer{margin-top:20px}#info{margin-left:auto;color:#507386}dialog{border:none;border-radius:12px;padding:30px}dialog::backdrop{background:#1236}</style>
+<header><strong>订单工作台</strong><small>离线模拟 · 虚构数据 · 不连接快手</small><span id="current">未选择店铺</span></header>
+<main><nav>切换店铺 <button>测试店铺 A</button><button>测试店铺 B</button><button>测试店铺 C</button></nav>
+<section><h1>订单查询</h1><article><label>商品名称/ID<input id="sku" placeholder="商品名称/ID"></label><label>订单状态<select aria-label="订单状态" id="status"><option>待付款</option><option>全部</option></select></label><label>渠道<select aria-label="渠道" id="channel"><option>自销</option><option>分销</option></select></label><label>下单起始<input placeholder="开始日期" id="start"></label><label>下单截止<input placeholder="结束日期" id="end"></label></article><button class="go" id="query">查询</button></section>
+<aside id="notice" role="status">等待自动操作，请勿手动点击页面。</aside>
+<section><table><thead><tr><th>商品 ID</th><th>渠道</th><th>订单状态</th><th>明细行数</th></tr></thead><tbody></tbody></table><footer><button id="export" disabled>导出数据</button><button id="standard" hidden>标准报表</button><button id="download" class="go" hidden>下载报表</button><span id="info">模拟订单 · 仅用于核算练习</span></footer></section></main><dialog>模拟未知弹窗：请返回桌面助手查看提示。</dialog>
+<script>
+const $=id=>document.getElementById(id);let data,shop,url;
+function note(state,text,bad=false){$('notice').dataset.state=state;$('notice').textContent=text;$('notice').classList.toggle('error',bad)}
+window.setup=d=>{data=d};
+document.querySelectorAll('nav button').forEach((b,i)=>b.onclick=()=>{shop=i;document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));$('current').textContent=b.textContent;document.querySelector('tbody').replaceChildren();$('export').disabled=true;note('ready','正在设置查询条件…')});
+$('query').onclick=()=>{
+ if($('sku').value!==data.item||$('channel').value!=='分销'||$('status').value!=='全部'||$('start').value!==data.start||$('end').value!==data.end)return note('error','筛选条件不正确',true);
+ note('loading','正在查询 '+$('current').textContent+' …');
+ if(data.item==='100006')return;
+ if(data.item==='100009'){document.querySelector('dialog').showModal();return note('popup','未知弹窗',true)}
+ setTimeout(()=>{if(shop!==data.index)return note('empty','本店暂无符合条件的订单，准备检查下一家。');
+ for(const [state,n] of [['交易成功',data.count],['交易关闭',1]]){if(!n)continue;const row=document.querySelector('tbody').insertRow();for(const x of [data.item,'分销',state,n])row.insertCell().textContent=x}
+ $('export').disabled=false;note('hit','已匹配本店订单，停止查询其他店铺。')},data.delay)
+};
+$('export').onclick=()=>{ $('export').disabled=true;if(data.item==='100007')return note('limit','模拟限频：两次导出间隔需超过 5 分钟。',true);$('standard').hidden=false;note('choose','请选择报表类型')};
+$('standard').onclick=()=>{ $('standard').disabled=true;note('generating','正在生成加密标准报表…')};
+window.ready=base64=>{url=URL.createObjectURL(new Blob([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],{type:'application/octet-stream'}));$('download').hidden=false;note('download','加密报表已生成，正在下载至临时目录。')};
+$('download').onclick=()=>{const a=document.createElement('a');a.href=url;a.download='demo-'+data.item+'.xlsx';a.click();$('download').disabled=true;note('done','返回桌面助手，输入演示密码 demo-only。')};
+</script></html>

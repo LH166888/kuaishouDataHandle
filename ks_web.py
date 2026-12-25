@@ -18,7 +18,7 @@ def visible(page, text):
 
 
 def field(page, label):
-    rx = re.compile(re.escape(label)+r'\s*[:：]?$')
+    rx = re.compile(re.escape(label).replace('/', '[/]') + r'\s*[:：]?$')
     loc = page.get_by_label(rx).or_(page.get_by_placeholder(rx)).filter(visible=True)
     if loc.count() == 1:
         return loc
