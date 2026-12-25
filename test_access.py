@@ -1,65 +1,86 @@
-"""Only temporary SQLite databases and injected dummy callbacks. No real power commands."""
+"""Login tests: isolated databases, fake time, no real delays."""
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import date
 from pathlib import Path
-from unittest.mock import Mock, patch
 import ks_access as access
 
 
 class AccessTests(unittest.TestCase):
     def setUp(self):
-        block = patch.object(access.subprocess, 'run', side_effect=AssertionError('Power call blocked'))
-        block.start()
-        self.addCleanup(block.stop)
-        self.power = Mock()
-        shield = patch.object(access, '_request_shutdown', self.power)
-        shield.start()
-        self.addCleanup(shield.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name)/'access.sqlite3'
         self.day = date(2027,1,2)
+        self.now = 1800000000.25
 
     def gate(self):
-        return access._Access(self.path,self.power,lambda:self.day)
+        return access._Access(self.path,today=lambda:self.day,clock=lambda:self.now)
 
-    def test_restart_midnight_one_trigger_and_success(self):
-        self.assertEqual(self.gate().submit('y','20270102hhyy'),(1,False))
+    def legacy(self,n):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('CREATE TABLE attempts (id INTEGER PRIMARY KEY CHECK(id=1), '
+                       'failures INTEGER NOT NULL CHECK(failures BETWEEN 0 AND 3), '
+                       'triggered INTEGER NOT NULL CHECK(triggered=(failures=3)))')
+            db.execute('INSERT INTO attempts VALUES (1,?,?)',(n,int(n==3)))
+
+    def test_restart_midnight_and_expiry(self):
+        self.assertEqual(self.gate().submit('y','20270102hhyy'),(1,0))
         self.day = date(2027,1,3)
-        self.assertEqual(self.gate().submit('Y','20270102hhyy'),(2,False))
-        self.power.assert_not_called()
-        self.power.side_effect = lambda: self.assertEqual(self.gate().count(),3)
-        self.assertEqual(self.gate().submit('Y','wrong'),(3,True))
-        self.assertEqual(self.gate().submit('Y','wrong'),(3,False))
-        self.power.assert_called_once_with()
-        self.assertEqual(self.gate().submit('Y','20270103hhyy'),(0,False))
-        self.assertEqual(self.gate().count(),0)
-        for _ in range(3):
-            self.gate().submit('Y','wrong')
-        self.assertEqual(self.power.call_count,2)
+        self.assertEqual(self.gate().submit('Y','20270102hhyy'),(2,0))
+        self.assertEqual(self.gate().submit('Y','wrong'),(3,600))
+        self.now += 599.5
+        self.assertEqual(self.gate().submit('Y','20270103hhyy'),(3,1))
+        self.assertEqual(self.gate().submit('Y','wrong'),(3,1))
+        self.now += 0.5
+        self.assertEqual(self.gate().submit('Y','20270103hhyy'),(0,0))
+        self.assertEqual(self.gate().status(),(0,0))
 
-    def test_empty_ignored(self):
+    def test_empty_and_success_reset(self):
+        self.gate().submit('Y','incorrect')
         for fields in [('', 'abc'),('Y','   ')]:
             with self.assertRaises(ValueError):
                 self.gate().submit(*fields)
+        self.assertEqual(self.gate().count(),1)
+        self.assertEqual(self.gate().submit('Y','20270102hhyy'),(0,0))
         self.assertEqual(self.gate().count(),0)
-        self.power.assert_not_called()
 
-    def test_callback_error_not_retried(self):
-        self.power.side_effect = access._PowerError()
-        with self.assertRaises(access._PowerError):
-            for _ in range(3):
-                self.gate().submit('Y','wrong')
-        self.assertEqual(self.gate().submit('Y','wrong'),(3,False))
-        self.power.assert_called_once_with()
+    def test_legacy_partial(self):
+        self.legacy(2)
+        self.assertEqual(self.gate().status(),(2,0))
+        self.assertEqual(self.gate().submit('Y','bad'),(3,600))
+
+    def test_legacy_limit_only_starts_once(self):
+        self.legacy(3)
+        self.assertEqual(self.gate().status(),(3,600))
+        self.now += 100
+        self.assertEqual(self.gate().status(),(3,500))
+        self.now += 500
+        self.assertEqual(self.gate().submit('Y','bad'),(1,0))
 
     def test_invalid_state(self):
         self.path.write_bytes(b'not a database')
         with self.assertRaises(sqlite3.DatabaseError):
             self.gate().submit('Y','wrong')
-        self.power.assert_not_called()
+
+    def test_window_countdown(self):
+        self.legacy(3)
+        root = access.tk.Tk()
+        root.withdraw()
+        try:
+            window = access._Window(root,self.gate())
+            self.assertEqual(window.button.cget('state'),'disabled')
+            self.assertIn('10:00',window.warning.cget('text'))
+            window.submit()
+            self.assertFalse(window.success)
+            self.now += 600
+            window.refresh()
+            self.assertEqual(window.button.cget('state'),'normal')
+            self.assertEqual(self.gate().count(),0)
+        finally:
+            root.destroy()
 
     def test_window_mask_and_debounce(self):
         root = access.tk.Tk()
@@ -79,7 +100,6 @@ class AccessTests(unittest.TestCase):
         window.unlock()
         window.submit()
         self.assertTrue(window.success)
-        self.power.assert_not_called()
 
 
 if __name__=='__main__':

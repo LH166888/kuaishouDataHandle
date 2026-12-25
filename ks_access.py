@@ -1,71 +1,77 @@
-"""Local desktop sign-in, independent of merchant and report authentication."""
+"""Local desktop sign-in. Only this assistant is locked after three failures."""
+import math
 import os
 import sqlite3
-import subprocess
+import time
 import tkinter as tk
 from contextlib import closing
 from datetime import date
 from pathlib import Path
 from tkinter import messagebox
 
+LOCK_SECONDS = 600
+
 
 class _Access:
-    def __init__(self, path, request_shutdown, today=date.today):
-        self.path = path
-        self.request_shutdown = request_shutdown
+    def __init__(self, path, *, today=date.today, clock=time.time):
+        self.path = Path(path)
         self.today = today
+        self.clock = clock
 
-    def _transaction(self, valid=None):
+    def _transaction(self, credentials=None):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
             db.execute('BEGIN IMMEDIATE')
+            now = self.clock()
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='attempts'").fetchone():
                 db.execute('CREATE TABLE attempts (id INTEGER PRIMARY KEY CHECK(id=1), '
                            'failures INTEGER NOT NULL CHECK(failures BETWEEN 0 AND 3), '
-                           'triggered INTEGER NOT NULL CHECK(triggered=(failures=3)))')
-                db.execute('INSERT INTO attempts VALUES (1,0,0)')
-            rows = db.execute('SELECT id,failures,triggered FROM attempts').fetchall()
-            if len(rows) != 1 or rows[0] not in [(1,i,int(i==3)) for i in range(4)]:
+                           'triggered INTEGER NOT NULL CHECK(triggered=(failures=3)), '
+                           'locked_until REAL NOT NULL DEFAULT 0)')
+                db.execute('INSERT INTO attempts (id,failures,triggered) VALUES (1,0,0)')
+            columns = {row[1] for row in db.execute('PRAGMA table_info(attempts)')}
+            if 'locked_until' not in columns:
+                # Old databases had no timestamp. Start one cooldown on migration only.
+                db.execute('ALTER TABLE attempts ADD COLUMN locked_until REAL NOT NULL DEFAULT 0')
+                db.execute('UPDATE attempts SET locked_until=? WHERE failures=3', (now+LOCK_SECONDS,))
+            rows = db.execute('SELECT id,failures,triggered,locked_until FROM attempts').fetchall()
+            if len(rows) != 1 or rows[0][:3] not in [(1,i,int(i==3)) for i in range(4)]:
                 raise sqlite3.DatabaseError('登录计数异常')
-            _, previous, triggered = rows[0]
-            if valid is None:
-                return previous, False
-            failures = 0 if valid else min(previous+1, 3)
-            db.execute('UPDATE attempts SET failures=?, triggered=? WHERE id=1',
-                       (failures, int(failures==3)))
-            return failures, failures==3 and not triggered
+            _, failures, triggered, deadline = rows[0]
+            if (not isinstance(deadline, (int,float)) or not math.isfinite(deadline)
+                    or deadline < 0 or bool(deadline) != bool(triggered)):
+                raise sqlite3.DatabaseError('锁定状态异常')
+            if triggered and deadline > now:
+                return failures, math.ceil(deadline-now)
+            if triggered:
+                failures, deadline = 0, 0
+            if credentials is not None:
+                user, password = credentials
+                valid = user == 'Y' and password == self.today().strftime('%Y%m%d')+'hhyy'
+                failures = 0 if valid else failures+1
+                if failures == 3:
+                    deadline = now+LOCK_SECONDS
+            if triggered or credentials is not None:
+                db.execute('UPDATE attempts SET failures=?,triggered=?,locked_until=? WHERE id=1',
+                           (failures,int(failures==3),deadline))
+            return failures, LOCK_SECONDS if failures==3 else 0
+
+    def status(self):
+        return self._transaction()
 
     def count(self):
-        return self._transaction()[0]
+        return self.status()[0]
 
     def submit(self, username, password):
         if not username.strip() or not password.strip():
             raise ValueError('请填写账号和密码')
-        valid = username == 'Y' and password == self.today().strftime('%Y%m%d')+'hhyy'
-        failures, newly_triggered = self._transaction(valid)
-        # The durable transition must complete before this isolated callback.
-        if newly_triggered:
-            self.request_shutdown()
-        return failures, newly_triggered
-
-
-class _PowerError(Exception):
-    pass
-
-
-def _request_shutdown():
-    try:
-        exe = Path(os.environ['SystemRoot'])/'System32'/'shutdown.exe'
-        subprocess.run([str(exe), '/s', '/t', '0'], check=True, timeout=5,
-                       creationflags=subprocess.CREATE_NO_WINDOW)
-    except (KeyError, OSError, subprocess.SubprocessError) as exc:
-        raise _PowerError from exc
+        return self._transaction((username,password))
 
 
 class _Window:
     def __init__(self, root, access):
         self.root, self.access = root, access
-        self.success = self.busy = False
+        self.success = self.busy = self.locked = False
         navy, teal = '#12283b', '#007b69'
         family = 'Microsoft YaHei UI'
         root.title('快手小店数据助手 · 登录')
@@ -103,7 +109,7 @@ class _Window:
         self.warning = label('',10,'#9c3819',True)
         self.warning.configure(bg='#fff0e7',padx=12,pady=10,justify='left')
         self.warning.pack(fill='x',pady=(16,0))
-        self.show_count(access.count())
+        self.show_status(*access.status())
         root.bind('<Return>',self.submit)
         root.bind('<KP_Enter>',self.submit)
         self.user.focus_set()
@@ -113,42 +119,53 @@ class _Window:
         self.password.configure(show='' if hidden else '●')
         self.eye.configure(text='隐藏' if hidden else '显示')
 
-    def show_count(self, failures):
-        text = (f'您还有{3-failures}次机会，连续失败将受到惩罚👿'
-                if failures < 3 else '登录验证已触发限制，请正确登录以重置失败次数。')
-        self.warning.configure(text=text)
+    def show_status(self, failures, seconds):
+        self.locked = bool(seconds)
+        if self.locked:
+            self.warning.configure(text=f'助手已锁定，{seconds//60:02d}:{seconds%60:02d} 后可重试。')
+            self.button.configure(state='disabled')
+            self.root.after(1000,self.refresh)
+        else:
+            self.warning.configure(text=f'剩余 {3-failures} 次机会，连续错误 3 次将锁定助手 10 分钟。')
+            if not self.busy:
+                self.button.configure(state='normal')
+
+    def refresh(self):
+        try:
+            self.show_status(*self.access.status())
+            if not self.locked:
+                self.error.configure(text='')
+        except (sqlite3.Error,OSError):
+            _state_error(self.root)
 
     def submit(self, event=None):
-        if self.busy:
+        if self.busy or self.locked:
             return 'break'
         self.busy = True
         self.button.configure(state='disabled')
         try:
-            failures, stop = self.access.submit(self.user.get(),self.password.get())
+            failures, seconds = self.access.submit(self.user.get(),self.password.get())
         except ValueError as exc:
             self.error.configure(text=str(exc))
-        except _PowerError:
-            messagebox.showerror('登录失败','无法确认系统关机请求。助手即将退出，不会重试。',parent=self.root)
-            self.root.destroy()
-            return 'break'
         except (sqlite3.Error,OSError):
             _state_error(self.root)
             return 'break'
         else:
-            if failures==0 or stop:
-                self.success = failures==0
+            if failures==0:
+                self.success = True
                 self.root.destroy()
                 return 'break'
             self.password.delete(0,'end')
             self.password.focus_set()
-            self.error.configure(text='账号或密码不正确')
-            self.show_count(failures)
+            self.error.configure(text='账号或密码不正确' if not seconds else '暂时无法登录')
+            self.show_status(failures, seconds)
         self.root.after(450,self.unlock)
         return 'break'
 
     def unlock(self):
         self.busy = False
-        self.button.configure(state='normal')
+        if not self.locked:
+            self.button.configure(state='normal')
 
 
 def _state_error(root):
@@ -161,7 +178,7 @@ def login() -> bool:
     root.withdraw()
     try:
         path = Path(os.environ['LOCALAPPDATA'])/'KuaishouDataHandle'/'access.sqlite3'
-        window = _Window(root,_Access(path,_request_shutdown))
+        window = _Window(root,_Access(path))
     except (KeyError,sqlite3.Error,OSError):
         _state_error(root)
         return False

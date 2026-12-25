@@ -311,5 +311,19 @@ class App(tk.Tk):
         self.after(80,self.poll)
 
 
-if __name__=='__main__' and login():
-    App().mainloop()
+def main():
+    from ks_gate import authorize
+    if not login():
+        return
+    license_info = authorize(HOME)
+    if not license_info:
+        return
+    app = App()
+    app.license_info = license_info
+    expiry = license_info['expires_on'] or '永久'
+    app.title(f"快手小店数据助手  /  {license_info['customer']}  ·  授权至 {expiry}")
+    app.mainloop()
+
+
+if __name__=='__main__':
+    main()

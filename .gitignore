@@ -13,3 +13,8 @@ kuaishou_assistant.json
 *.zip
 *.log
 .env*
+*.pem
+*.key
+*.lic
+*.sqlite3*
+*.pfx
